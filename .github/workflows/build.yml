@@ -1,0 +1,75 @@
+name: Build CV (Markdown -> PMD -> PDF)
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PMD_REPO: https://github.com/portable-markdown/pmd-rs
+  PMD_REV: 9af0341895e5a3bd9ab68537b6cd4c1aacef1370
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Cache pmd binary
+        id: cache-pmd
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/pmd
+          key: pmd-${{ runner.os }}-${{ env.PMD_REV }}
+
+      - name: Install Rust toolchain
+        if: steps.cache-pmd.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build pmd CLI (pinned revision)
+        if: steps.cache-pmd.outputs.cache-hit != 'true'
+        run: cargo install --git "$PMD_REPO" --rev "$PMD_REV" --locked pmd-cli
+
+      - name: Verify pmd is on PATH
+        run: command -v pmd
+
+      - name: Compile, validate, record layout, render
+        run: make pdf svg json
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: cv
+          path: |
+            build/cv.pmd
+            build/cv.pdf
+            build/cv.json
+            build/svg/
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: cv
+          path: build
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "CV $GITHUB_REF_NAME" \
+            --notes "Built from cv/cv.md with pmd-rs@${PMD_REV:0:7}" \
+            build/cv.pdf build/cv.pmd
